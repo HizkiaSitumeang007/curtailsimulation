@@ -6,10 +6,12 @@ on:
       - main
       - feature/live-pv-curtailment-simulator
       - v2
+      - v3
   pull_request:
     branches:
       - main
       - v2
+      - v3
 
 jobs:
   test:
