@@ -99,6 +99,9 @@ def _apply_pending_project():
     st.session_state["_saved_load_profile"] = (
         list(load.custom_profile_kw) if load.custom_profile_kw is not None else None
     )
+    st.session_state["_saved_manual_hourly"] = (
+        list(load.manual_hourly_profile_kw) if load.manual_hourly_profile_kw is not None else None
+    )
     st.session_state["_saved_pv_profile"] = (
         list(pv.custom_profile_kw) if pv.custom_profile_kw is not None else None
     )
@@ -166,7 +169,11 @@ def build_config():
         current = st.number_input("Line current (A)", min_value=0.0, max_value=100000.0, value=50.0, step=1.0, key="load_current")
         pf = st.number_input("Power factor", min_value=0.01, max_value=1.0, value=0.95, step=0.01, format="%.2f", key="load_pf")
         unbalanced = False
-        phase_currents = (current, current, current)
+        phase_currents = (
+            float(st.session_state.get("load_l1", current)),
+            float(st.session_state.get("load_l2", current)),
+            float(st.session_state.get("load_l3", current)),
+        )
         if connection == "Three Phase":
             unbalanced = st.checkbox("Advanced: unbalanced L1/L2/L3 currents", value=False, key="load_unbalanced")
             if unbalanced:
@@ -184,10 +191,11 @@ def build_config():
             help="Manual mode uses 24 editable hourly kW values, held constant within each hour.",
             key="load_operating_mode",
         )
-        start_hour, end_hour = 0.0, 24.0
+        start_hour = float(st.session_state.get("load_start_hour", 0.0))
+        end_hour = float(st.session_state.get("load_end_hour", 24.0))
         load_csv = None
         custom_load = None
-        manual_hourly = None
+        manual_hourly = st.session_state.get("_saved_manual_hourly")
         if operating_mode == "Scheduled window":
             start_hour = st.number_input("Load start hour", 0.0, 23.75, 8.0, 0.25, key="load_start_hour")
             end_hour = st.number_input("Load end hour", 0.25, 24.0, 17.0, 0.25, key="load_end_hour")
