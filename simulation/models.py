@@ -14,6 +14,7 @@ class LoadConfig:
     start_hour: float = 0.0
     end_hour: float = 24.0
     custom_profile_kw: Optional[Sequence[float]] = None
+    manual_hourly_profile_kw: Optional[Sequence[float]] = None
 
 
 @dataclass
