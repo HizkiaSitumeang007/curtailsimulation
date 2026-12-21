@@ -455,6 +455,11 @@ def _project_manager(config: SimulationConfig):
                 st.session_state["active_project_id"] = project_id
                 st.session_state["active_project_name"] = new_name.strip()
                 st.session_state["active_project_location"] = new_location.strip()
+                st.session_state["project_update_name"] = new_name.strip()
+                st.session_state["project_update_location"] = new_location.strip()
+                st.session_state["project_update_confirm"] = False
+                st.session_state["project_delete_confirm"] = False
+                st.session_state["project_rename_name"] = new_name.strip()
                 st.success("Project saved.")
                 st.rerun()
             except Exception as exc:
@@ -513,6 +518,8 @@ def _project_manager(config: SimulationConfig):
             if rename_submit:
                 try:
                     store.rename_project(active_id, rename_name)
+                    st.session_state["project_update_name"] = rename_name.strip()
+                    st.session_state["project_rename_name"] = rename_name.strip()
                     st.success("Project renamed.")
                     st.rerun()
                 except Exception as exc:
