@@ -204,7 +204,7 @@ def _scenario_table(config):
                                             grid=replace(config.grid, export_enabled=False, export_limit_kw=0.0))),
         ("D · BESS + grid export", replace(config, battery=replace(config.battery, enabled=True),
                                             grid=replace(config.grid, export_enabled=True,
-                                                         export_limit_kw=max(config.grid.export_limit_kw, config.pv.inverter_ac_kw)))),
+                                                         export_limit_kw=(config.grid.export_limit_kw if config.grid.export_limit_kw > 0 else config.pv.inverter_ac_kw)))),
     ]
     rows = []
     for name, scenario in scenarios:
