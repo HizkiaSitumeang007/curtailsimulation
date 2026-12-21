@@ -92,6 +92,8 @@ def _apply_pending_project():
     if name_sync:
         st.session_state["project_update_name"] = name_sync["name"]
         st.session_state["project_rename_name"] = name_sync["name"]
+        if "location" in name_sync:
+            st.session_state["project_update_location"] = name_sync["location"]
 
     pending = st.session_state.pop("_pending_project", None)
     if not pending:
@@ -623,6 +625,10 @@ def _project_manager(config: SimulationConfig):
                     st.session_state["active_project_id"] = duplicate_id
                     st.session_state["active_project_name"] = duplicate_record["name"]
                     st.session_state["active_project_location"] = duplicate_record["location"]
+                    st.session_state["_pending_project_name_sync"] = {
+                        "name": duplicate_record["name"],
+                        "location": duplicate_record["location"],
+                    }
                     st.session_state["_pending_project_selection_id"] = duplicate_id
                     st.session_state["_pending_project_search_clear"] = True
                     st.success(f'Project duplicated and selected ({duplicate_id[:8]}).')
@@ -688,6 +694,12 @@ def _project_manager(config: SimulationConfig):
                 st.session_state["active_project_id"] = imported_id
                 st.session_state["active_project_name"] = imported_record["name"]
                 st.session_state["active_project_location"] = imported_record["location"]
+                st.session_state["_pending_project"] = {
+                    "id": imported_record["id"],
+                    "name": imported_record["name"],
+                    "location": imported_record["location"],
+                    "config": imported_record["config"],
+                }
                 st.session_state["_pending_project_selection_id"] = imported_id
                 st.session_state["_pending_project_search_clear"] = True
                 st.success(f"Project imported and selected ({imported_id[:8]}).")
