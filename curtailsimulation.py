@@ -222,6 +222,11 @@ def _scenario_table(config):
     return pd.DataFrame(rows)
 
 
+def _sync_timeline_cursor():
+    """Copy the slider value into the independent simulation cursor."""
+    st.session_state.timeline_index = int(st.session_state.timeline_slider)
+
+
 def main():
     st.markdown(
         """
@@ -244,9 +249,10 @@ def main():
     st.sidebar.markdown("---")
     st.sidebar.caption("All plots and KPIs are calculated from the same dispatch result. The generated solar profile is an estimate unless a custom time-series CSV is used.")
 
-    # Playback state and cursor
-    if "timeline" not in st.session_state:
-        st.session_state.timeline = 0
+    # Keep the simulation cursor separate from the Streamlit slider's widget key.
+    # Widget-owned session state must only be changed before the widget is instantiated.
+    if "timeline_index" not in st.session_state:
+        st.session_state.timeline_index = 0
     if "playing" not in st.session_state:
         st.session_state.playing = False
     if "last_tick" not in st.session_state:
@@ -258,22 +264,33 @@ def main():
         elapsed = max(0.0, now - st.session_state.last_tick)
         steps = int(elapsed * playback_speed)
         if steps > 0:
-            st.session_state.timeline = min(last_index, st.session_state.timeline + steps)
+            st.session_state.timeline_index = min(
+                last_index, st.session_state.timeline_index + steps
+            )
             st.session_state.last_tick += steps / playback_speed
-        if st.session_state.timeline >= last_index:
+        if st.session_state.timeline_index >= last_index:
             st.session_state.playing = False
         else:
             st_autorefresh(interval=250, limit=None, key="pv_live_refresh")
 
+    # Synchronize the widget value BEFORE creating the slider.
+    st.session_state.timeline_slider = int(
+        min(last_index, max(0, st.session_state.timeline_index))
+    )
+
     st.markdown("### Live operating dashboard")
-    current_index = st.slider(
-        "24-hour simulation timeline", min_value=0, max_value=last_index,
-        value=int(min(last_index, st.session_state.timeline)), step=1,
+    st.slider(
+        "24-hour simulation timeline",
+        min_value=0,
+        max_value=last_index,
+        step=1,
         format="%d timestep",
         help="Move the timeline manually or use Play to animate the energy system.",
-        key="timeline",
+        key="timeline_slider",
+        on_change=_sync_timeline_cursor,
     )
-    st.session_state.timeline = current_index
+    current_index = int(st.session_state.timeline_slider)
+
     control_cols = st.columns([1, 1, 1, 5])
     with control_cols[0]:
         if st.button("▶ Play", use_container_width=True, disabled=st.session_state.playing):
@@ -287,10 +304,15 @@ def main():
     with control_cols[2]:
         if st.button("↺ Reset", use_container_width=True):
             st.session_state.playing = False
-            st.session_state.timeline = 0
+            st.session_state.timeline_index = 0
+            st.session_state.last_tick = time.monotonic()
             st.rerun()
     with control_cols[3]:
-        st.markdown(f'<div class="status-pill">SIMULATION TIME&nbsp;&nbsp; {frame.iloc[current_index]["time"]} &nbsp; / &nbsp; 24:00</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="status-pill">SIMULATION TIME&nbsp;&nbsp; '
+            f'{frame.iloc[current_index]["time"]} &nbsp; / &nbsp; 24:00</div>',
+            unsafe_allow_html=True,
+        )
 
     row = frame.iloc[current_index]
     st.info(_status(row))
