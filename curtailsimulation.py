@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import time
 from dataclasses import replace
 
@@ -13,7 +12,6 @@ from simulation.dispatch_engine import run_simulation
 from simulation.models import BatteryConfig, GridConfig, LoadConfig, PVConfig, SimulationConfig
 from simulation.profiles import profile_from_csv
 from simulation.load_profiles import validate_hourly_load_profile
-from simulation.project_schema import config_to_dict
 from simulation.project_store import ProjectStore
 from visualization.charts import (
     battery_soc_chart,
@@ -438,7 +436,7 @@ def _project_manager(config: SimulationConfig):
                 st.download_button(
                     "Export selected project JSON",
                     export_json,
-                    file_name=f'{selected_project["name"].replace(" ", "_")}.json',
+                    file_name=f'project_{selected_id[:8]}.json',
                     mime="application/json",
                     key="project_export_button",
                     use_container_width=True,
@@ -698,14 +696,21 @@ def main():
     with tabs[1]:
         st.markdown("#### Electrical load calculation")
         st.write(f"Connection: **{config.load.connection}** · Voltage: **{config.load.voltage_v:.1f} V** · PF: **{config.load.power_factor:.2f}**")
-        if config.load.connection == "Single Phase":
-            st.latex(r"P=\frac{V\times I\times PF}{1000}")
-        elif config.load.unbalanced:
-            st.latex(r"P=\frac{V_{LN}\times PF\times(I_{L1}+I_{L2}+I_{L3})}{1000}")
-            st.caption("Unbalanced 3-phase mode uses the sum of phase-to-neutral apparent powers and a common power factor.")
+        if config.load.operating_mode == "Manual Hourly Profile":
+            st.info(
+                f"Manual profile overrides current-based load estimation. "
+                f"Peak load: **{summary['rated_kw']:.3f} kW** · "
+                f"Equivalent peak apparent power: **{summary['rated_kva']:.3f} kVA**."
+            )
         else:
-            st.latex(r"P=\frac{\sqrt{3}\times V_{LL}\times I\times PF}{1000}")
-        st.write(f"Calculated active power: **{summary['rated_kw']:.3f} kW** · Apparent power: **{summary['rated_kva']:.3f} kVA**")
+            if config.load.connection == "Single Phase":
+                st.latex(r"P=\\frac{V\\times I\\times PF}{1000}")
+            elif config.load.unbalanced:
+                st.latex(r"P=\\frac{V_{LN}\\times PF\\times(I_{L1}+I_{L2}+I_{L3})}{1000}")
+                st.caption("Unbalanced 3-phase mode uses the sum of phase-to-neutral apparent powers and a common power factor.")
+            else:
+                st.latex(r"P=\\frac{\\sqrt{3}\\times V_{LL}\\times I\\times PF}{1000}")
+            st.write(f"Calculated active power: **{summary['rated_kw']:.3f} kW** · Apparent power: **{summary['rated_kva']:.3f} kVA**")
         st.write(f"Daily consumption: **{summary['load_kwh']:.2f} kWh** · 30-day estimate: **{summary['monthly_kwh']:.2f} kWh**")
         st.divider()
         st.markdown("#### PV yield assumptions")
