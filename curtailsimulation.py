@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import time
 from dataclasses import replace
 
@@ -364,9 +363,12 @@ def main():
         st.markdown("#### Dispatch and energy-balance validation")
         st.write(f"Maximum PV bus balance error: **{summary['max_pv_balance_error_kw']:.10f} kW**")
         st.write(f"Maximum load balance error: **{summary['max_load_balance_error_kw']:.10f} kW**")
+        st.write(f"Maximum battery state-energy balance error: **{summary['max_battery_balance_error_kwh']:.12f} kWh**")
         st.write(f"Unserved load: **{summary['unserved_load_kwh']:.4f} kWh**")
         st.write(f"Battery conversion losses: **{summary['battery_losses_kwh']:.2f} kWh**")
-        if summary["max_pv_balance_error_kw"] < 1e-7 and summary["max_load_balance_error_kw"] < 1e-7:
+        if (summary["max_pv_balance_error_kw"] < 1e-7
+                and summary["max_load_balance_error_kw"] < 1e-7
+                and summary["max_battery_balance_error_kwh"] < 1e-7):
             st.success("Power balance checks passed for every timestep.")
         else:
             st.error("A power-balance discrepancy was detected. Review the simulation engine.")
