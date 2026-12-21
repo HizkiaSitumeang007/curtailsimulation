@@ -423,7 +423,9 @@ def _project_manager(config: SimulationConfig):
         )
         return
 
-    # Consume navigation requests before rendering any widget that owns these keys.
+    # Consume navigation requests and deferred widget resets before rendering widgets.
+    if st.session_state.pop("_pending_project_delete_confirm_reset", False):
+        st.session_state["project_delete_confirm"] = False
     requested_id = st.session_state.pop("_pending_project_selection_id", None)
     clear_search = st.session_state.pop("_pending_project_search_clear", False)
     if requested_id is not None or clear_search:
@@ -663,7 +665,7 @@ def _project_manager(config: SimulationConfig):
                     next_id = remaining[0]["id"] if remaining else None
                     st.session_state["_pending_project_selection_id"] = next_id
                     st.session_state["_pending_project_search_clear"] = True
-                    st.session_state["project_delete_confirm"] = False
+                    st.session_state["_pending_project_delete_confirm_reset"] = True
                     st.success("Project deleted.")
                     st.rerun()
                 except Exception as exc:
