@@ -55,6 +55,18 @@ def build_load_profile(load: LoadConfig, timestep_minutes: int) -> tuple[np.ndar
             profile = resample_hourly_profile(custom, timestep_minutes)
     else:
         raise ValueError(f"Unsupported load operating mode: {load.operating_mode}")
+    if load.operating_mode == "Manual Hourly Profile":
+        # The edited hourly profile is the load definition; its peak is the
+        # meaningful rated-power reference for dashboard KPIs.
+        rated_kw = float(np.max(profile)) if profile.size else 0.0
+        rated_kva = rated_kw / float(load.power_factor)
+        if load.connection == "Single Phase":
+            representative_current = rated_kw * 1000.0 / (load.voltage_v * load.power_factor)
+        else:
+            representative_current = (
+                rated_kw * 1000.0 / (math.sqrt(3.0) * load.voltage_v * load.power_factor)
+            )
+
     return profile, {
         "rated_kw": rated_kw,
         "rated_kva": rated_kva,
