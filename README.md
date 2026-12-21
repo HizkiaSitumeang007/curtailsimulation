@@ -117,3 +117,19 @@ The monthly load value is a 30-day extrapolation of the simulated daily profile.
     pytest -q
 
 The tests check electrical load formulas, 24-hour energy, dispatch balances, battery SOC limits, charging limits, export limits and inverter clipping.
+
+## V2 project manager and manual hourly load
+
+V2 adds a local project library and an editable 24-hour load profile.
+
+### Project manager
+
+- Save, load, update, duplicate, rename, and delete complete simulation projects.
+- Export and import portable JSON project backups.
+- Stored configuration includes load, PV, battery, grid, timestep, and embedded custom profile data.
+- SQLite storage defaults to `data/projects.sqlite3` (ignored by Git).
+- Set `CURTAILSIM_DB_PATH` to choose a persistent database location. On hosting platforms with ephemeral filesystems, configure a persistent volume or use JSON export/import backups.
+
+### Manual hourly load profile
+
+Select **Manual Hourly Profile** in the load profile selector. Enter 24 values in kW. Each value is held constant during its clock hour and expanded stepwise to the simulation timestep (for example, 288 records at 5-minute resolution). Values are not linearly interpolated. Hourly CSV import/export is available in the editor.
