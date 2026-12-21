@@ -101,6 +101,8 @@ def _apply_pending_project():
     revision = int(st.session_state.get("_profile_revision", 0)) + 1
     st.session_state["_profile_revision"] = revision
     st.session_state["_manual_upload_fingerprint"] = None
+    editor_revision = int(st.session_state.get("_manual_editor_revision", 0)) + 1
+    st.session_state["_manual_editor_revision"] = editor_revision
     st.session_state["_saved_load_profile"] = (
         list(load.custom_profile_kw) if load.custom_profile_kw is not None else None
     )
@@ -148,7 +150,7 @@ def _apply_pending_project():
         "grid_import_limit": float(grid.import_limit_kw if grid.import_limit_kw is not None else 1000.0),
         "simulation_timestep": int(config.timestep_minutes),
         "playback_speed": int(st.session_state.get("playback_speed", 5)),
-        "manual_hourly_editor": _hourly_load_frame(load.manual_hourly_profile_kw),
+        "_manual_hourly_data": _hourly_load_frame(load.manual_hourly_profile_kw),
         "project_update_name": pending["name"],
         "project_update_location": pending["location"],
         "project_rename_name": pending["name"],
@@ -169,6 +171,7 @@ def _apply_pending_project():
 
 def build_config():
     profile_revision = int(st.session_state.get("_profile_revision", 0))
+    manual_editor_revision = int(st.session_state.get("_manual_editor_revision", 0))
     st.sidebar.markdown("## ⚙️ System configuration")
     with st.sidebar.expander("01 · Electrical load", expanded=True):
         connection = st.selectbox("Electrical connection", ["Three Phase", "Single Phase"], key="load_connection")
@@ -226,15 +229,20 @@ def build_config():
                         else:
                             imported_values = [float(value) for value in imported]
                         imported_values = validate_hourly_load_profile(imported_values)
-                        st.session_state["manual_hourly_editor"] = _hourly_load_frame(imported_values)
+                        st.session_state["_manual_hourly_data"] = _hourly_load_frame(imported_values)
+                        manual_editor_revision += 1
+                        st.session_state["_manual_editor_revision"] = manual_editor_revision
                         st.sidebar.success("24-hour load profile imported.")
                     except Exception as exc:
                         st.sidebar.error(f"Hourly load CSV error: {exc}")
 
-            default_hourly = st.session_state.get("manual_hourly_editor", _hourly_load_frame())
+            default_hourly = st.session_state.get(
+                "_manual_hourly_data",
+                _hourly_load_frame(st.session_state.get("_saved_manual_hourly")),
+            )
             manual_table = st.data_editor(
                 default_hourly,
-                key="manual_hourly_editor",
+                key=f"manual_hourly_editor_{manual_editor_revision}",
                 use_container_width=True,
                 hide_index=True,
                 num_rows="fixed",
@@ -245,6 +253,9 @@ def build_config():
             )
             try:
                 manual_hourly = validate_hourly_load_profile(manual_table["Load (kW)"].tolist())
+                # Persist the returned DataFrame under a non-widget key. Streamlit
+                # owns the separate manual_hourly_editor_<revision> key internally.
+                st.session_state["_manual_hourly_data"] = manual_table.copy()
                 st.session_state["_saved_manual_hourly"] = list(manual_hourly)
                 daily_load = sum(manual_hourly)
                 st.caption(
