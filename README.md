@@ -133,3 +133,22 @@ V2 adds a local project library and an editable 24-hour load profile.
 ### Manual hourly load profile
 
 Select **Manual Hourly Profile** in the load profile selector. Enter 24 values in kW. Each value is held constant during its clock hour and expanded stepwise to the simulation timestep (for example, 288 records at 5-minute resolution). Values are not linearly interpolated. Hourly CSV import/export is available in the editor.
+
+
+## V3 — unlimited searchable Project Library
+
+V3 replaces the compact project-only dropdown view with a complete searchable library:
+
+- Displays every saved project in a scrollable table; no six-project cap or SQL row limit.
+- Shows total saved records, filtered count, currently loaded project, and update timestamp.
+- Searches case-insensitively across project name and location.
+- Automatically selects and reveals new, duplicated, and imported projects after the next Streamlit rerun.
+- Provides active SQLite database path, integrity/connection status, and record count.
+
+### V2 database compatibility
+
+V3 deliberately keeps the V2 database path logic and SQLite schema unchanged:
+- `CURTAILSIM_DB_PATH` continues to override the database location.
+- Without an override, the database remains `data/projects.sqlite3` under the repository root.
+- Existing V2 project IDs, configurations, hourly profiles, custom CSV-derived profiles, and timestamps are retained. No automatic database reset or migration is performed.
+- On hosted deployments, mount the same persistent volume/path used by V2 before switching to V3.
