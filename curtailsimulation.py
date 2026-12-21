@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 
@@ -10,6 +11,9 @@ from streamlit_autorefresh import st_autorefresh
 from simulation.dispatch_engine import run_simulation
 from simulation.models import BatteryConfig, GridConfig, LoadConfig, PVConfig, SimulationConfig
 from simulation.profiles import profile_from_csv
+from simulation.load_profiles import validate_hourly_load_profile
+from simulation.project_schema import config_to_dict
+from simulation.project_store import ProjectStore
 from visualization.charts import (
     battery_soc_chart,
     daily_energy_chart,
@@ -72,87 +76,231 @@ def _read_upload(upload, expected_column: str):
         return None
 
 
+def _hourly_load_frame(values=None):
+    values = list(values) if values is not None else [0.0] * 24
+    if len(values) != 24:
+        values = [0.0] * 24
+    return pd.DataFrame({
+        "Hour": [f"{hour:02d}:00" for hour in range(24)],
+        "Load (kW)": [float(value) for value in values],
+    })
+
+
+def _apply_pending_project():
+    """Hydrate all project-backed widget values before their widgets are created."""
+    pending = st.session_state.pop("_pending_project", None)
+    if not pending:
+        return
+
+    config = pending["config"]
+    load, pv, battery, grid = config.load, config.pv, config.battery, config.grid
+    revision = int(st.session_state.get("_profile_revision", 0)) + 1
+    st.session_state["_profile_revision"] = revision
+    st.session_state["_saved_load_profile"] = (
+        list(load.custom_profile_kw) if load.custom_profile_kw is not None else None
+    )
+    st.session_state["_saved_pv_profile"] = (
+        list(pv.custom_profile_kw) if pv.custom_profile_kw is not None else None
+    )
+
+    values = {
+        "load_connection": load.connection,
+        "load_voltage": float(load.voltage_v),
+        "load_current": float(load.current_a),
+        "load_pf": float(load.power_factor),
+        "load_unbalanced": bool(load.unbalanced),
+        "load_l1": float(load.phase_currents_a[0]),
+        "load_l2": float(load.phase_currents_a[1]),
+        "load_l3": float(load.phase_currents_a[2]),
+        "load_operating_mode": load.operating_mode,
+        "load_start_hour": float(load.start_hour),
+        "load_end_hour": float(load.end_hour),
+        "pv_capacity": float(pv.capacity_kwp),
+        "pv_mode": pv.input_mode,
+        "pv_gsa_value": float(pv.gsa_value),
+        "pv_pr": float(pv.performance_ratio),
+        "pv_inverter_kw": float(pv.inverter_ac_kw),
+        "pv_sunrise": float(pv.sunrise_hour),
+        "pv_sunset": float(pv.sunset_hour),
+        "pv_cloud_factor": float(pv.cloud_factor),
+        "pv_profile_mode": "Custom CSV" if pv.custom_profile_kw is not None else "Estimated daylight curve",
+        "battery_enabled": bool(battery.enabled),
+        "battery_capacity": float(battery.capacity_kwh),
+        "battery_initial_soc": float(battery.initial_soc_pct),
+        "battery_min_soc": float(battery.min_soc_pct),
+        "battery_max_soc": float(battery.max_soc_pct),
+        "battery_max_charge": float(battery.max_charge_kw),
+        "battery_max_discharge": float(battery.max_discharge_kw),
+        "battery_charge_eff": float(battery.charge_efficiency * 100),
+        "battery_discharge_eff": float(battery.discharge_efficiency * 100),
+        "grid_import_enabled": bool(grid.import_enabled),
+        "grid_export_enabled": bool(grid.export_enabled),
+        "grid_export_limit": float(grid.export_limit_kw),
+        "grid_limit_import": grid.import_limit_kw is not None,
+        "grid_import_limit": float(grid.import_limit_kw if grid.import_limit_kw is not None else 1000.0),
+        "simulation_timestep": int(config.timestep_minutes),
+        "playback_speed": int(st.session_state.get("playback_speed", 5)),
+        "manual_hourly_editor": _hourly_load_frame(load.manual_hourly_profile_kw),
+        "project_update_name": pending["name"],
+        "project_update_location": pending["location"],
+    }
+    for key, value in values.items():
+        st.session_state[key] = value
+
+    st.session_state["active_project_id"] = pending["id"]
+    st.session_state["active_project_name"] = pending["name"]
+    st.session_state["active_project_location"] = pending["location"]
+    st.session_state["timeline_index"] = 0
+    st.session_state["timeline_slider"] = 0
+    st.session_state["playing"] = False
+    st.session_state["last_tick"] = time.monotonic()
+
+
 def build_config():
+    profile_revision = int(st.session_state.get("_profile_revision", 0))
     st.sidebar.markdown("## ⚙️ System configuration")
     with st.sidebar.expander("01 · Electrical load", expanded=True):
-        connection = st.selectbox("Electrical connection", ["Three Phase", "Single Phase"])
+        connection = st.selectbox("Electrical connection", ["Three Phase", "Single Phase"], key="load_connection")
         default_voltage = 400.0 if connection == "Three Phase" else 230.0
-        voltage = st.number_input("Voltage (V)", min_value=1.0, max_value=100000.0, value=default_voltage, step=1.0)
-        current = st.number_input("Line current (A)", min_value=0.0, max_value=100000.0, value=50.0, step=1.0)
-        pf = st.number_input("Power factor", min_value=0.01, max_value=1.0, value=0.95, step=0.01, format="%.2f")
+        voltage = st.number_input("Voltage (V)", min_value=1.0, max_value=100000.0, value=default_voltage, step=1.0, key="load_voltage")
+        current = st.number_input("Line current (A)", min_value=0.0, max_value=100000.0, value=50.0, step=1.0, key="load_current")
+        pf = st.number_input("Power factor", min_value=0.01, max_value=1.0, value=0.95, step=0.01, format="%.2f", key="load_pf")
         unbalanced = False
         phase_currents = (current, current, current)
         if connection == "Three Phase":
-            unbalanced = st.checkbox("Advanced: unbalanced L1/L2/L3 currents", value=False)
+            unbalanced = st.checkbox("Advanced: unbalanced L1/L2/L3 currents", value=False, key="load_unbalanced")
             if unbalanced:
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    l1 = st.number_input("L1 (A)", 0.0, 100000.0, current, 1.0)
+                    l1 = st.number_input("L1 (A)", 0.0, 100000.0, current, 1.0, key="load_l1")
                 with c2:
-                    l2 = st.number_input("L2 (A)", 0.0, 100000.0, current, 1.0)
+                    l2 = st.number_input("L2 (A)", 0.0, 100000.0, current, 1.0, key="load_l2")
                 with c3:
-                    l3 = st.number_input("L3 (A)", 0.0, 100000.0, current, 1.0)
+                    l3 = st.number_input("L3 (A)", 0.0, 100000.0, current, 1.0, key="load_l3")
                 phase_currents = (l1, l2, l3)
         operating_mode = st.selectbox(
             "Load profile",
-            ["Constant 24h", "Scheduled window", "Custom CSV"],
-            help="Scheduled mode runs at rated power between the selected start and end time.",
+            ["Constant 24h", "Scheduled window", "Manual Hourly Profile", "Custom CSV"],
+            help="Manual mode uses 24 editable hourly kW values, held constant within each hour.",
+            key="load_operating_mode",
         )
         start_hour, end_hour = 0.0, 24.0
         load_csv = None
         custom_load = None
+        manual_hourly = None
         if operating_mode == "Scheduled window":
-            start_hour = st.number_input("Load start hour", 0.0, 23.75, 8.0, 0.25)
-            end_hour = st.number_input("Load end hour", 0.25, 24.0, 17.0, 0.25)
+            start_hour = st.number_input("Load start hour", 0.0, 23.75, 8.0, 0.25, key="load_start_hour")
+            end_hour = st.number_input("Load end hour", 0.25, 24.0, 17.0, 0.25, key="load_end_hour")
+        elif operating_mode == "Manual Hourly Profile":
+            st.caption("Enter the average active load for each clock hour. Each value stays flat for that hour.")
+            manual_upload = st.file_uploader(
+                "Import hourly load CSV (24 rows, load_kw column)",
+                type=["csv"],
+                key=f"manual_load_csv_{profile_revision}",
+            )
+            if manual_upload is not None:
+                try:
+                    imported = profile_from_csv(manual_upload, "load_kw")
+                    if getattr(imported, "ndim", 1) == 2:
+                        imported_values = [float(row[1]) for row in sorted(imported, key=lambda row: row[0])]
+                    else:
+                        imported_values = [float(value) for value in imported]
+                    imported_values = validate_hourly_load_profile(imported_values)
+                    st.session_state["manual_hourly_editor"] = _hourly_load_frame(imported_values)
+                    st.sidebar.success("24-hour load profile imported.")
+                except Exception as exc:
+                    st.sidebar.error(f"Hourly load CSV error: {exc}")
+
+            default_hourly = st.session_state.get("manual_hourly_editor", _hourly_load_frame())
+            manual_table = st.data_editor(
+                default_hourly,
+                key="manual_hourly_editor",
+                use_container_width=True,
+                hide_index=True,
+                num_rows="fixed",
+                column_config={
+                    "Hour": st.column_config.TextColumn("Hour", disabled=True),
+                    "Load (kW)": st.column_config.NumberColumn("Load (kW)", min_value=0.0, step=0.1, format="%.2f"),
+                },
+            )
+            try:
+                manual_hourly = validate_hourly_load_profile(manual_table["Load (kW)"].tolist())
+                daily_load = sum(manual_hourly)
+                st.caption(
+                    f"Daily: {daily_load:,.2f} kWh · Average: {daily_load / 24:,.2f} kW · "
+                    f"Peak: {max(manual_hourly):,.2f} kW"
+                )
+                st.line_chart(manual_table.set_index("Hour")["Load (kW)"], height=180)
+                hourly_export = pd.DataFrame({
+                    "hour": list(range(24)),
+                    "load_kw": manual_hourly,
+                }).to_csv(index=False).encode("utf-8")
+                st.download_button(
+                    "Download hourly load CSV",
+                    hourly_export,
+                    "hourly_load_profile.csv",
+                    "text/csv",
+                    key="download_hourly_load_csv",
+                )
+            except Exception as exc:
+                st.sidebar.error(f"Manual hourly load profile: {exc}")
+                manual_hourly = None
         elif operating_mode == "Custom CSV":
             st.caption("CSV format: hour,load_kw (or time,load_kw). Values are power in kW.")
-            load_csv = st.file_uploader("Upload load profile CSV", type=["csv"], key="load_csv")
-            custom_load = _read_upload(load_csv, "load_kw")
+            load_csv = st.file_uploader(
+                "Upload load profile CSV",
+                type=["csv"],
+                key=f"load_csv_{profile_revision}",
+            )
+            uploaded_load = _read_upload(load_csv, "load_kw")
+            custom_load = uploaded_load if uploaded_load is not None else st.session_state.get("_saved_load_profile")
     with st.sidebar.expander("02 · Solar PV", expanded=True):
-        pv_capacity = st.number_input("Installed PV capacity (kWp)", 0.0, 1000000.0, 150.0, 5.0)
-        pv_mode = st.selectbox("GSA input mode", ["Irradiation (GHI/GTI)", "PVOUT specific yield"])
+        pv_capacity = st.number_input("Installed PV capacity (kWp)", 0.0, 1000000.0, 150.0, 5.0, key="pv_capacity")
+        pv_mode = st.selectbox("GSA input mode", ["Irradiation (GHI/GTI)", "PVOUT specific yield"], key="pv_mode")
         gsa_value = st.number_input(
             "GSA value (kWh/m²/day or kWh/kWp/day)", 0.0, 20.0,
-            5.0 if pv_mode == "Irradiation (GHI/GTI)" else 4.0, 0.1,
+            5.0 if pv_mode == "Irradiation (GHI/GTI)" else 4.0, 0.1, key="pv_gsa_value",
         )
-        pr = st.number_input("Performance Ratio (PR)", 0.01, 1.2, 0.80, 0.01, format="%.2f")
-        inverter_kw = st.number_input("PV inverter AC capacity (kW)", 0.0, 1000000.0, 120.0, 5.0)
-        sunrise = st.number_input("Sunrise (hour)", 0.0, 23.75, 6.0, 0.25)
-        sunset = st.number_input("Sunset (hour)", 0.25, 24.0, 18.0, 0.25)
-        cloud_factor = st.number_input("Cloud / irradiance factor", 0.0, 1.5, 1.0, 0.05, format="%.2f")
-        pv_profile_mode = st.selectbox("Intraday PV profile", ["Estimated daylight curve", "Custom CSV"])
+        pr = st.number_input("Performance Ratio (PR)", 0.01, 1.2, 0.80, 0.01, format="%.2f", key="pv_pr")
+        inverter_kw = st.number_input("PV inverter AC capacity (kW)", 0.0, 1000000.0, 120.0, 5.0, key="pv_inverter_kw")
+        sunrise = st.number_input("Sunrise (hour)", 0.0, 23.75, 6.0, 0.25, key="pv_sunrise")
+        sunset = st.number_input("Sunset (hour)", 0.25, 24.0, 18.0, 0.25, key="pv_sunset")
+        cloud_factor = st.number_input("Cloud / irradiance factor", 0.0, 1.5, 1.0, 0.05, format="%.2f", key="pv_cloud_factor")
+        pv_profile_mode = st.selectbox("Intraday PV profile", ["Estimated daylight curve", "Custom CSV"], key="pv_profile_mode")
         pv_csv = None
         custom_pv = None
         if pv_profile_mode == "Custom CSV":
             st.caption("CSV format: hour,pv_kw (or time,pv_kw). Values are AC-equivalent PV power before inverter clipping.")
-            pv_csv = st.file_uploader("Upload PV profile CSV", type=["csv"], key="pv_csv")
-            custom_pv = _read_upload(pv_csv, "pv_kw")
+            pv_csv = st.file_uploader("Upload PV profile CSV", type=["csv"], key=f"pv_csv_{profile_revision}")
+            uploaded_pv = _read_upload(pv_csv, "pv_kw")
+            custom_pv = uploaded_pv if uploaded_pv is not None else st.session_state.get("_saved_pv_profile")
     with st.sidebar.expander("03 · Battery energy storage", expanded=True):
-        battery_enabled = st.checkbox("Enable battery", value=True)
-        battery_capacity = st.number_input("Battery capacity (kWh)", 0.0, 1000000.0, 200.0, 10.0)
-        initial_soc = st.number_input("Initial SOC (%)", 0.0, 100.0, 50.0, 1.0)
-        min_soc = st.number_input("Minimum SOC (%)", 0.0, 100.0, 10.0, 1.0)
-        max_soc = st.number_input("Maximum SOC (%)", 0.0, 100.0, 100.0, 1.0)
-        max_charge = st.number_input("Maximum charging power (kW)", 0.0, 100000.0, 50.0, 5.0)
-        max_discharge = st.number_input("Maximum discharging power (kW)", 0.0, 100000.0, 50.0, 5.0)
-        charge_eff = st.number_input("Charging efficiency (%)", 1.0, 100.0, 95.0, 1.0) / 100.0
-        discharge_eff = st.number_input("Discharging efficiency (%)", 1.0, 100.0, 95.0, 1.0) / 100.0
+        battery_enabled = st.checkbox("Enable battery", value=True, key="battery_enabled")
+        battery_capacity = st.number_input("Battery capacity (kWh)", 0.0, 1000000.0, 200.0, 10.0, key="battery_capacity")
+        initial_soc = st.number_input("Initial SOC (%)", 0.0, 100.0, 50.0, 1.0, key="battery_initial_soc")
+        min_soc = st.number_input("Minimum SOC (%)", 0.0, 100.0, 10.0, 1.0, key="battery_min_soc")
+        max_soc = st.number_input("Maximum SOC (%)", 0.0, 100.0, 100.0, 1.0, key="battery_max_soc")
+        max_charge = st.number_input("Maximum charging power (kW)", 0.0, 100000.0, 50.0, 5.0, key="battery_max_charge")
+        max_discharge = st.number_input("Maximum discharging power (kW)", 0.0, 100000.0, 50.0, 5.0, key="battery_max_discharge")
+        charge_eff = st.number_input("Charging efficiency (%)", 1.0, 100.0, 95.0, 1.0, key="battery_charge_eff") / 100.0
+        discharge_eff = st.number_input("Discharging efficiency (%)", 1.0, 100.0, 95.0, 1.0, key="battery_discharge_eff") / 100.0
     with st.sidebar.expander("04 · Grid connection", expanded=True):
-        grid_import = st.checkbox("Grid import enabled", value=True)
-        grid_export = st.checkbox("Grid export enabled", value=False)
-        export_limit = st.number_input("Maximum grid export (kW)", 0.0, 1000000.0, 0.0 if not grid_export else 100.0, 5.0)
-        import_limited = st.checkbox("Limit grid import", value=False)
-        import_limit = st.number_input("Maximum grid import (kW)", 0.0, 1000000.0, 1000.0, 10.0) if import_limited else None
+        grid_import = st.checkbox("Grid import enabled", value=True, key="grid_import_enabled")
+        grid_export = st.checkbox("Grid export enabled", value=False, key="grid_export_enabled")
+        export_limit = st.number_input("Maximum grid export (kW)", 0.0, 1000000.0, 0.0 if not grid_export else 100.0, 5.0, key="grid_export_limit")
+        import_limited = st.checkbox("Limit grid import", value=False, key="grid_limit_import")
+        import_limit = st.number_input("Maximum grid import (kW)", 0.0, 1000000.0, 1000.0, 10.0, key="grid_import_limit") if import_limited else None
         if not grid_export:
             st.caption("Zero-export mode: surplus that cannot be used or stored will be curtailed.")
     with st.sidebar.expander("05 · Simulation settings", expanded=True):
-        timestep = st.selectbox("Timestep resolution", [5, 10, 15, 30, 60], index=0, format_func=lambda x: f"{x} minutes")
-        speed = st.selectbox("Playback speed", [1, 2, 5, 10, 30], index=2, format_func=lambda x: f"{x}×")
+        timestep = st.selectbox("Timestep resolution", [5, 10, 15, 30, 60], index=0, format_func=lambda x: f"{x} minutes", key="simulation_timestep")
+        speed = st.selectbox("Playback speed", [1, 2, 5, 10, 30], index=2, format_func=lambda x: f"{x}×", key="playback_speed")
     load = LoadConfig(
         connection=connection, voltage_v=voltage, current_a=current, power_factor=pf,
         unbalanced=unbalanced, phase_currents_a=phase_currents,
         operating_mode=operating_mode, start_hour=start_hour, end_hour=end_hour,
         custom_profile_kw=custom_load,
+        manual_hourly_profile_kw=manual_hourly,
     )
     pv = PVConfig(
         capacity_kwp=pv_capacity,
@@ -227,6 +375,162 @@ def _sync_timeline_cursor():
     st.session_state.timeline_index = int(st.session_state.timeline_slider)
 
 
+def _project_manager(config: SimulationConfig):
+    """Render project CRUD/export/import controls for the current configuration."""
+    try:
+        store = ProjectStore()
+        projects = store.list_projects()
+    except Exception as exc:
+        st.warning(f"Project storage unavailable: {exc}")
+        return
+
+    with st.expander("🗂️ Project Manager — save and reload configurations", expanded=False):
+        if projects:
+            labels = {
+                item["id"]: (
+                    f'{item["name"]} — {item["location"] or "Location not set"} '
+                    f'[{item["id"][:8]}]'
+                )
+                for item in projects
+            }
+            selected_id = st.selectbox(
+                "Saved projects",
+                options=[item["id"] for item in projects],
+                format_func=lambda project_id: labels[project_id],
+                key="project_select",
+            )
+            selected_project = store.get_project(selected_id)
+            left, right = st.columns(2)
+            with left:
+                if st.button("Load selected project", key="project_load_button", use_container_width=True):
+                    st.session_state["_pending_project"] = {
+                        "id": selected_project["id"],
+                        "name": selected_project["name"],
+                        "location": selected_project["location"],
+                        "config": selected_project["config"],
+                    }
+                    st.rerun()
+            with right:
+                export_json = store.export_project(selected_id)
+                st.download_button(
+                    "Export selected project JSON",
+                    export_json,
+                    file_name=f'{selected_project["name"].replace(" ", "_")}.json',
+                    mime="application/json",
+                    key="project_export_button",
+                    use_container_width=True,
+                )
+        else:
+            selected_id = None
+            selected_project = None
+            st.info("No saved projects yet. Save the current configuration below.")
+
+        st.divider()
+        st.markdown("#### Save current configuration as a new project")
+        with st.form("project_save_new_form"):
+            new_name = st.text_input("Project name", key="project_new_name")
+            new_location = st.text_input("Project location", key="project_new_location")
+            save_new = st.form_submit_button("Save new project")
+        if save_new:
+            try:
+                project_id = store.create_project(new_name, new_location, config)
+                st.session_state["active_project_id"] = project_id
+                st.session_state["active_project_name"] = new_name.strip()
+                st.session_state["active_project_location"] = new_location.strip()
+                st.success("Project saved.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not save project: {exc}")
+
+        active_id = st.session_state.get("active_project_id")
+        active_project = store.get_project(active_id) if active_id else None
+        if active_project:
+            st.divider()
+            st.markdown(
+                f'**Active project:** {active_project["name"]} · '
+                f'{active_project["location"] or "Location not set"}'
+            )
+
+            with st.form("project_update_form"):
+                update_name = st.text_input(
+                    "Project name",
+                    value=active_project["name"],
+                    key="project_update_name",
+                )
+                update_location = st.text_input(
+                    "Project location",
+                    value=active_project["location"],
+                    key="project_update_location",
+                )
+                confirm_update = st.checkbox(
+                    "I confirm that the saved project will be overwritten with the current settings.",
+                    key="project_update_confirm",
+                )
+                update_saved = st.form_submit_button("Update active project")
+            if update_saved:
+                if not confirm_update:
+                    st.warning("Tick the confirmation box before updating the saved project.")
+                else:
+                    try:
+                        store.update_project(active_id, update_name, update_location, config)
+                        st.success("Saved project updated.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not update project: {exc}")
+
+            with st.form("project_duplicate_form"):
+                duplicate_name = st.text_input("Name for duplicate", key="project_duplicate_name")
+                duplicate_submit = st.form_submit_button("Duplicate active project")
+            if duplicate_submit:
+                try:
+                    duplicate_id = store.duplicate_project(active_id, duplicate_name)
+                    st.success(f"Project duplicated ({duplicate_id[:8]}).")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not duplicate project: {exc}")
+
+            with st.form("project_rename_form"):
+                rename_name = st.text_input("New project name", key="project_rename_name")
+                rename_submit = st.form_submit_button("Rename active project")
+            if rename_submit:
+                try:
+                    store.rename_project(active_id, rename_name)
+                    st.success("Project renamed.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not rename project: {exc}")
+
+            confirm_delete = st.checkbox(
+                "I understand this permanently deletes the active saved project.",
+                key="project_delete_confirm",
+            )
+            if st.button("Delete active project", key="project_delete_button", disabled=not confirm_delete):
+                try:
+                    store.delete_project(active_id)
+                    st.session_state.pop("active_project_id", None)
+                    st.session_state.pop("active_project_name", None)
+                    st.session_state.pop("active_project_location", None)
+                    st.success("Project deleted.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not delete project: {exc}")
+
+        st.divider()
+        st.markdown("#### Import project backup")
+        project_upload = st.file_uploader(
+            "Choose a previously exported project JSON",
+            type=["json"],
+            key="project_import_json",
+        )
+        if project_upload is not None and st.button("Import project as a new saved project", key="project_import_button"):
+            try:
+                imported_id = store.import_project(project_upload.getvalue().decode("utf-8"))
+                st.success(f"Project imported ({imported_id[:8]}). Existing projects were not overwritten.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not import project: {exc}")
+
+
 def main():
     st.markdown(
         """
@@ -238,7 +542,9 @@ def main():
         """,
         unsafe_allow_html=True,
     )
+    _apply_pending_project()
     config, playback_speed = build_config()
+    _project_manager(config)
     try:
         config.validate()
         frame, summary = run_simulation(config)
