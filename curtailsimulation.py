@@ -13,6 +13,7 @@ from simulation.models import BatteryConfig, GridConfig, LoadConfig, PVConfig, S
 from simulation.profiles import profile_from_csv
 from simulation.load_profiles import validate_hourly_load_profile
 from simulation.project_store import ProjectStore
+from simulation.project_library import resolve_project_selection
 from visualization.charts import (
     battery_soc_chart,
     daily_energy_chart,
@@ -163,6 +164,8 @@ def _apply_pending_project():
     st.session_state["active_project_id"] = pending["id"]
     st.session_state["active_project_name"] = pending["name"]
     st.session_state["active_project_location"] = pending["location"]
+    # This widget key is assigned before Project Library renders its selectbox.
+    st.session_state["project_library_selected_id"] = pending["id"]
     st.session_state["timeline_index"] = 0
     st.session_state["timeline_slider"] = 0
     st.session_state["playing"] = False
@@ -408,16 +411,76 @@ def _sync_timeline_cursor():
 
 
 def _project_manager(config: SimulationConfig):
-    """Render project CRUD/export/import controls for the current configuration."""
+    """Render an unlimited, searchable project library and project actions."""
     try:
         store = ProjectStore()
-        projects = store.list_projects()
+        database_info = store.database_status()
     except Exception as exc:
-        st.warning(f"Project storage unavailable: {exc}")
+        st.error(f"Project database is unavailable: {exc}")
+        st.caption(
+            "Check CURTAILSIM_DB_PATH and the hosting platform's persistent storage. "
+            "Existing project databases are not reset automatically."
+        )
         return
 
-    with st.expander("🗂️ Project Manager — save and reload configurations", expanded=False):
+    # Consume navigation requests before rendering any widget that owns these keys.
+    requested_id = st.session_state.pop("_pending_project_selection_id", None)
+    clear_search = st.session_state.pop("_pending_project_search_clear", False)
+    if requested_id is not None or clear_search:
+        st.session_state["project_library_search"] = ""
+
+    with st.expander("🗂️ Saved Project Library", expanded=True):
+        total_projects = store.count_projects()
+        selected_label = st.session_state.get("active_project_name", "No project loaded")
+        header_cols = st.columns(3)
+        header_cols[0].metric("Total saved projects", f"{total_projects:,}")
+        header_cols[1].metric("Currently loaded", selected_label)
+        active_record = (
+            store.get_project(st.session_state.get("active_project_id"))
+            if st.session_state.get("active_project_id")
+            else None
+        )
+        last_updated = active_record["updated_at"] if active_record else "—"
+        header_cols[2].metric("Last saved / updated", last_updated)
+
+        st.caption(
+            "Semua project tersimpan ditampilkan di tabel ini. Tidak ada batas 6 project; "
+            "gunakan pencarian dan scroll tabel untuk menjelajahi seluruh koleksi."
+        )
+        search = st.text_input(
+            "Search projects by name or location",
+            placeholder="Contoh: Pulau 5, Parangtritis, Jakarta, Mangga Dua",
+            key="project_library_search",
+        )
+        projects = store.list_projects(search=search)
+        filtered_count = len(projects)
+        st.caption(f"Showing {filtered_count:,} of {total_projects:,} saved projects.")
+
         if projects:
+            table_rows = [
+                {
+                    "Project Name": item["name"],
+                    "Location": item["location"] or "—",
+                    "Last Updated": item["updated_at"],
+                    "Created": item["created_at"],
+                    "Project ID": item["id"][:8],
+                }
+                for item in projects
+            ]
+            st.dataframe(
+                pd.DataFrame(table_rows),
+                use_container_width=True,
+                hide_index=True,
+                height=360,
+                column_config={
+                    "Project Name": st.column_config.TextColumn("Project Name", width="large"),
+                    "Location": st.column_config.TextColumn("Location", width="medium"),
+                    "Last Updated": st.column_config.TextColumn("Last Updated", width="medium"),
+                    "Created": st.column_config.TextColumn("Created", width="medium"),
+                    "Project ID": st.column_config.TextColumn("Project ID", width="small"),
+                },
+            )
+
             labels = {
                 item["id"]: (
                     f'{item["name"]} — {item["location"] or "Location not set"} '
@@ -425,16 +488,29 @@ def _project_manager(config: SimulationConfig):
                 )
                 for item in projects
             }
+            current_id = st.session_state.get("project_library_selected_id")
+            selected_default = resolve_project_selection(
+                projects,
+                requested_id=requested_id,
+                current_id=current_id,
+            )
+            # Set the widget value before the selectbox is instantiated this run.
+            st.session_state["project_library_selected_id"] = selected_default
             selected_id = st.selectbox(
-                "Saved projects",
+                "Select a project to load or export",
                 options=[item["id"] for item in projects],
                 format_func=lambda project_id: labels[project_id],
-                key="project_select",
+                key="project_library_selected_id",
             )
             selected_project = store.get_project(selected_id)
-            left, right = st.columns(2)
-            with left:
-                if st.button("Load selected project", key="project_load_button", use_container_width=True):
+
+            action_cols = st.columns([1.2, 1, 3])
+            with action_cols[0]:
+                if st.button(
+                    "Load selected project",
+                    key="project_library_load_button",
+                    use_container_width=True,
+                ):
                     st.session_state["_pending_project"] = {
                         "id": selected_project["id"],
                         "name": selected_project["name"],
@@ -442,20 +518,35 @@ def _project_manager(config: SimulationConfig):
                         "config": selected_project["config"],
                     }
                     st.rerun()
-            with right:
+            with action_cols[1]:
                 export_json = store.export_project(selected_id)
                 st.download_button(
-                    "Export selected project JSON",
+                    "Export JSON",
                     export_json,
                     file_name=f'project_{selected_id[:8]}.json',
                     mime="application/json",
-                    key="project_export_button",
+                    key="project_library_export_button",
                     use_container_width=True,
+                )
+            with action_cols[2]:
+                st.caption(
+                    f'Selected: **{selected_project["name"]}** · '
+                    f'Last updated: {selected_project["updated_at"]}'
                 )
         else:
             selected_id = None
             selected_project = None
-            st.info("No saved projects yet. Save the current configuration below.")
+            st.session_state.pop("project_library_selected_id", None)
+            if search.strip():
+                st.info("No projects match this search. Clear the search to see the full library.")
+            else:
+                st.info("Belum ada project tersimpan. Simpan konfigurasi pertama di bawah.")
+
+        st.caption(
+            f'Database: {database_info["path"]} · '
+            f'Status: {database_info["connection"]} · '
+            f'Records: {database_info["total_projects"]:,}'
+        )
 
         st.divider()
         st.markdown("#### Save current configuration as a new project")
@@ -469,12 +560,15 @@ def _project_manager(config: SimulationConfig):
                 st.session_state["active_project_id"] = project_id
                 st.session_state["active_project_name"] = new_name.strip()
                 st.session_state["active_project_location"] = new_location.strip()
-                st.session_state["project_update_name"] = new_name.strip()
-                st.session_state["project_update_location"] = new_location.strip()
+                st.session_state["_pending_project_selection_id"] = project_id
+                st.session_state["_pending_project_search_clear"] = True
                 st.session_state["project_update_confirm"] = False
                 st.session_state["project_delete_confirm"] = False
-                st.session_state["project_rename_name"] = new_name.strip()
-                st.success("Project saved.")
+                st.session_state["_pending_project_name_sync"] = {
+                    "name": new_name.strip(),
+                    "location": new_location.strip(),
+                }
+                st.success(f"Project saved and selected ({project_id[:8]}).")
                 st.rerun()
             except Exception as exc:
                 st.error(f"Could not save project: {exc}")
@@ -510,6 +604,8 @@ def _project_manager(config: SimulationConfig):
                 else:
                     try:
                         store.update_project(active_id, update_name, update_location, config)
+                        st.session_state["_pending_project_selection_id"] = active_id
+                        st.session_state["_pending_project_search_clear"] = True
                         st.success("Saved project updated.")
                         st.rerun()
                     except Exception as exc:
@@ -521,7 +617,13 @@ def _project_manager(config: SimulationConfig):
             if duplicate_submit:
                 try:
                     duplicate_id = store.duplicate_project(active_id, duplicate_name)
-                    st.success(f"Project duplicated ({duplicate_id[:8]}).")
+                    duplicate_record = store.get_project(duplicate_id)
+                    st.session_state["active_project_id"] = duplicate_id
+                    st.session_state["active_project_name"] = duplicate_record["name"]
+                    st.session_state["active_project_location"] = duplicate_record["location"]
+                    st.session_state["_pending_project_selection_id"] = duplicate_id
+                    st.session_state["_pending_project_search_clear"] = True
+                    st.success(f'Project duplicated and selected ({duplicate_id[:8]}).')
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Could not duplicate project: {exc}")
@@ -532,7 +634,12 @@ def _project_manager(config: SimulationConfig):
             if rename_submit:
                 try:
                     store.rename_project(active_id, rename_name)
-                    st.session_state["_pending_project_name_sync"] = {"name": rename_name.strip()}
+                    st.session_state["_pending_project_name_sync"] = {
+                        "name": rename_name.strip(),
+                        "location": active_project["location"],
+                    }
+                    st.session_state["_pending_project_selection_id"] = active_id
+                    st.session_state["_pending_project_search_clear"] = True
                     st.success("Project renamed.")
                     st.rerun()
                 except Exception as exc:
@@ -542,12 +649,21 @@ def _project_manager(config: SimulationConfig):
                 "I understand this permanently deletes the active saved project.",
                 key="project_delete_confirm",
             )
-            if st.button("Delete active project", key="project_delete_button", disabled=not confirm_delete):
+            if st.button(
+                "Delete active project",
+                key="project_delete_button",
+                disabled=not confirm_delete,
+            ):
                 try:
                     store.delete_project(active_id)
                     st.session_state.pop("active_project_id", None)
                     st.session_state.pop("active_project_name", None)
                     st.session_state.pop("active_project_location", None)
+                    remaining = store.list_projects()
+                    next_id = remaining[0]["id"] if remaining else None
+                    st.session_state["_pending_project_selection_id"] = next_id
+                    st.session_state["_pending_project_search_clear"] = True
+                    st.session_state["project_delete_confirm"] = False
                     st.success("Project deleted.")
                     st.rerun()
                 except Exception as exc:
@@ -560,10 +676,19 @@ def _project_manager(config: SimulationConfig):
             type=["json"],
             key="project_import_json",
         )
-        if project_upload is not None and st.button("Import project as a new saved project", key="project_import_button"):
+        if project_upload is not None and st.button(
+            "Import project as a new saved project",
+            key="project_import_button",
+        ):
             try:
                 imported_id = store.import_project(project_upload.getvalue().decode("utf-8"))
-                st.success(f"Project imported ({imported_id[:8]}). Existing projects were not overwritten.")
+                imported_record = store.get_project(imported_id)
+                st.session_state["active_project_id"] = imported_id
+                st.session_state["active_project_name"] = imported_record["name"]
+                st.session_state["active_project_location"] = imported_record["location"]
+                st.session_state["_pending_project_selection_id"] = imported_id
+                st.session_state["_pending_project_search_clear"] = True
+                st.success(f"Project imported and selected ({imported_id[:8]}).")
                 st.rerun()
             except Exception as exc:
                 st.error(f"Could not import project: {exc}")
