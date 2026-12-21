@@ -88,7 +88,12 @@ def _hourly_load_frame(values=None):
 
 
 def _apply_pending_project():
-    """Hydrate all project-backed widget values before their widgets are created."""
+    """Hydrate pending project/widget values before their widgets are created."""
+    name_sync = st.session_state.pop("_pending_project_name_sync", None)
+    if name_sync:
+        st.session_state["project_update_name"] = name_sync["name"]
+        st.session_state["project_rename_name"] = name_sync["name"]
+
     pending = st.session_state.pop("_pending_project", None)
     if not pending:
         return
@@ -518,8 +523,7 @@ def _project_manager(config: SimulationConfig):
             if rename_submit:
                 try:
                     store.rename_project(active_id, rename_name)
-                    st.session_state["project_update_name"] = rename_name.strip()
-                    st.session_state["project_rename_name"] = rename_name.strip()
+                    st.session_state["_pending_project_name_sync"] = {"name": rename_name.strip()}
                     st.success("Project renamed.")
                     st.rerun()
                 except Exception as exc:
