@@ -65,13 +65,56 @@ class ProjectStore:
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    def list_projects(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _search_pattern(search: str | None) -> str | None:
+        if search is None or not str(search).strip():
+            return None
+        # Treat %, _ and ! as literal user input rather than SQL wildcards.
+        escaped = str(search).strip().casefold().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        return f"%{escaped}%"
+
+    def list_projects(self, search: str | None = None) -> list[dict[str, Any]]:
+        """Return every project, optionally filtered by name or location.
+
+        No LIMIT or fixed page size is applied. Results are ordered with the
+        most recently updated project first.
+        """
+        pattern = self._search_pattern(search)
+        query = (
+            "SELECT id, name, location, schema_version, created_at, updated_at "
+            "FROM projects"
+        )
+        parameters: tuple[Any, ...] = ()
+        if pattern is not None:
+            query += " WHERE LOWER(name) LIKE ? ESCAPE '!' OR LOWER(location) LIKE ? ESCAPE '!'"
+            parameters = (pattern, pattern)
+        query += " ORDER BY updated_at DESC, name COLLATE NOCASE"
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT id, name, location, schema_version, created_at, updated_at "
-                "FROM projects ORDER BY updated_at DESC, name COLLATE NOCASE"
-            ).fetchall()
+            rows = connection.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
+
+    def count_projects(self, search: str | None = None) -> int:
+        """Count all projects or the subset matching the optional search."""
+        pattern = self._search_pattern(search)
+        query = "SELECT COUNT(*) FROM projects"
+        parameters: tuple[Any, ...] = ()
+        if pattern is not None:
+            query += " WHERE LOWER(name) LIKE ? ESCAPE '!' OR LOWER(location) LIKE ? ESCAPE '!'"
+            parameters = (pattern, pattern)
+        with self._connect() as connection:
+            return int(connection.execute(query, parameters).fetchone()[0])
+
+    def database_status(self) -> dict[str, Any]:
+        """Return non-sensitive diagnostics for the active SQLite project database."""
+        with self._connect() as connection:
+            integrity = connection.execute("PRAGMA quick_check").fetchone()[0]
+            total = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        return {
+            "path": str(self.database_path.expanduser().resolve()),
+            "exists": self.database_path.exists(),
+            "connection": "connected" if integrity == "ok" else f"integrity check: {integrity}",
+            "total_projects": int(total),
+        }
 
     def get_project(self, project_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
