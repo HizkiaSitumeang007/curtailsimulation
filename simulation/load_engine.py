@@ -4,6 +4,7 @@ import math
 import numpy as np
 
 from .models import LoadConfig
+from .load_profiles import expand_hourly_load_profile
 from .profiles import resample_hourly_profile
 
 
@@ -40,6 +41,10 @@ def build_load_profile(load: LoadConfig, timestep_minutes: int) -> tuple[np.ndar
         else:
             active = (hours >= start) | (hours < end)
         profile = np.where(active, rated_kw, 0.0)
+    elif load.operating_mode == "Manual Hourly Profile":
+        if load.manual_hourly_profile_kw is None:
+            raise ValueError("Enter all 24 hourly load values to use Manual Hourly Profile mode.")
+        profile = expand_hourly_load_profile(load.manual_hourly_profile_kw, timestep_minutes)
     elif load.operating_mode == "Custom CSV":
         if load.custom_profile_kw is None:
             raise ValueError("Upload a load CSV profile to use Custom CSV mode.")
