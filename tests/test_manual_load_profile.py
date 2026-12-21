@@ -55,6 +55,7 @@ def test_load_engine_uses_manual_values_as_one_hour_steps():
     assert np.all(profile[:12] == 0)
     assert np.all(profile[12:24] == 5)
     assert math.isclose(metadata["daily_kwh"], sum(values), rel_tol=1e-12)
+    assert metadata["rated_kw"] == max(values)
 
 
 def test_full_simulation_accepts_manual_hourly_profile():
