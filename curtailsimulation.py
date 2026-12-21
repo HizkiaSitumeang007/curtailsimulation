@@ -704,12 +704,12 @@ def main():
             )
         else:
             if config.load.connection == "Single Phase":
-                st.latex(r"P=\\frac{V\\times I\\times PF}{1000}")
+                st.latex(r"P=\frac{V\times I\times PF}{1000}")
             elif config.load.unbalanced:
-                st.latex(r"P=\\frac{V_{LN}\\times PF\\times(I_{L1}+I_{L2}+I_{L3})}{1000}")
+                st.latex(r"P=\frac{V_{LN}\times PF\times(I_{L1}+I_{L2}+I_{L3})}{1000}")
                 st.caption("Unbalanced 3-phase mode uses the sum of phase-to-neutral apparent powers and a common power factor.")
             else:
-                st.latex(r"P=\\frac{\\sqrt{3}\\times V_{LL}\\times I\\times PF}{1000}")
+                st.latex(r"P=\frac{\sqrt{3}\times V_{LL}\times I\times PF}{1000}")
             st.write(f"Calculated active power: **{summary['rated_kw']:.3f} kW** · Apparent power: **{summary['rated_kva']:.3f} kVA**")
         st.write(f"Daily consumption: **{summary['load_kwh']:.2f} kWh** · 30-day estimate: **{summary['monthly_kwh']:.2f} kWh**")
         st.divider()
