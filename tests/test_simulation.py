@@ -79,6 +79,8 @@ def test_pv_and_load_power_balances_close():
     frame, summary = run_simulation(config)
     assert summary["max_pv_balance_error_kw"] < 1e-7
     assert summary["max_load_balance_error_kw"] < 1e-7
+    assert summary["max_battery_balance_error_kwh"] < 1e-7
+    assert not ((frame["grid_import_kw"] > 1e-9) & (frame["grid_export_kw"] > 1e-9)).any()
     assert (frame["curtailment_kw"] >= 0).all()
     assert (frame["battery_soc_pct"] >= 10 - 1e-9).all()
     assert (frame["battery_soc_pct"] <= 100 + 1e-9).all()
