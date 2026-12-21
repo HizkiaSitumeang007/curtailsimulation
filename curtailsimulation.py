@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import replace
@@ -96,6 +97,7 @@ def _apply_pending_project():
     load, pv, battery, grid = config.load, config.pv, config.battery, config.grid
     revision = int(st.session_state.get("_profile_revision", 0)) + 1
     st.session_state["_profile_revision"] = revision
+    st.session_state["_manual_upload_fingerprint"] = None
     st.session_state["_saved_load_profile"] = (
         list(load.custom_profile_kw) if load.custom_profile_kw is not None else None
     )
@@ -146,6 +148,9 @@ def _apply_pending_project():
         "manual_hourly_editor": _hourly_load_frame(load.manual_hourly_profile_kw),
         "project_update_name": pending["name"],
         "project_update_location": pending["location"],
+        "project_rename_name": pending["name"],
+        "project_update_confirm": False,
+        "project_delete_confirm": False,
     }
     for key, value in values.items():
         st.session_state[key] = value
@@ -207,17 +212,21 @@ def build_config():
                 key=f"manual_load_csv_{profile_revision}",
             )
             if manual_upload is not None:
-                try:
-                    imported = profile_from_csv(manual_upload, "load_kw")
-                    if getattr(imported, "ndim", 1) == 2:
-                        imported_values = [float(row[1]) for row in sorted(imported, key=lambda row: row[0])]
-                    else:
-                        imported_values = [float(value) for value in imported]
-                    imported_values = validate_hourly_load_profile(imported_values)
-                    st.session_state["manual_hourly_editor"] = _hourly_load_frame(imported_values)
-                    st.sidebar.success("24-hour load profile imported.")
-                except Exception as exc:
-                    st.sidebar.error(f"Hourly load CSV error: {exc}")
+                raw_csv = manual_upload.getvalue()
+                upload_fingerprint = f"{profile_revision}:{hashlib.sha256(raw_csv).hexdigest()}"
+                if st.session_state.get("_manual_upload_fingerprint") != upload_fingerprint:
+                    st.session_state["_manual_upload_fingerprint"] = upload_fingerprint
+                    try:
+                        imported = profile_from_csv(manual_upload, "load_kw")
+                        if getattr(imported, "ndim", 1) == 2:
+                            imported_values = [float(row[1]) for row in sorted(imported, key=lambda row: row[0])]
+                        else:
+                            imported_values = [float(value) for value in imported]
+                        imported_values = validate_hourly_load_profile(imported_values)
+                        st.session_state["manual_hourly_editor"] = _hourly_load_frame(imported_values)
+                        st.sidebar.success("24-hour load profile imported.")
+                    except Exception as exc:
+                        st.sidebar.error(f"Hourly load CSV error: {exc}")
 
             default_hourly = st.session_state.get("manual_hourly_editor", _hourly_load_frame())
             manual_table = st.data_editor(
@@ -233,6 +242,7 @@ def build_config():
             )
             try:
                 manual_hourly = validate_hourly_load_profile(manual_table["Load (kW)"].tolist())
+                st.session_state["_saved_manual_hourly"] = list(manual_hourly)
                 daily_load = sum(manual_hourly)
                 st.caption(
                     f"Daily: {daily_load:,.2f} kWh · Average: {daily_load / 24:,.2f} kW · "
