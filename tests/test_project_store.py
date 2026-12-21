@@ -60,3 +60,19 @@ def test_duplicate_project_name_is_allowed_without_overwriting(tmp_path):
     second = store.create_project("Same", "", sample_config())
     assert first != second
     assert len(store.list_projects()) == 2
+
+
+
+def test_project_update_persists_configuration_and_metadata(tmp_path):
+    store = ProjectStore(tmp_path / "projects.sqlite3")
+    project_id = store.create_project("Before", "Site A", sample_config())
+    revised = sample_config()
+    revised.pv.capacity_kwp = 250
+    store.update_project(project_id, "After", "Site B", revised)
+
+    loaded = store.get_project(project_id)
+    assert loaded["name"] == "After"
+    assert loaded["location"] == "Site B"
+    assert loaded["config"].pv.capacity_kwp == 250
+    assert loaded["created_at"] is not None
+    assert loaded["updated_at"] is not None
