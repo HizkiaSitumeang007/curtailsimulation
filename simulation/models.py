@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -66,6 +67,12 @@ class SimulationConfig:
             raise ValueError("Power factor must be greater than 0 and at most 1.")
         if self.load.voltage_v <= 0 or self.load.current_a < 0:
             raise ValueError("Voltage must be positive and current cannot be negative.")
+        if self.load.operating_mode == "Manual Hourly Profile":
+            profile = self.load.manual_hourly_profile_kw
+            if profile is None or len(profile) != 24:
+                raise ValueError("Manual hourly load profile must contain exactly 24 values.")
+            if any(not math.isfinite(float(value)) or float(value) < 0 for value in profile):
+                raise ValueError("Manual hourly load values must be finite and non-negative.")
         if self.load.unbalanced and any(float(value) < 0 for value in self.load.phase_currents_a):
             raise ValueError("Phase currents cannot be negative.")
         if self.pv.capacity_kwp < 0 or self.pv.inverter_ac_kw < 0:
